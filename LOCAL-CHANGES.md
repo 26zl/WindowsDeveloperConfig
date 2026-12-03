@@ -29,16 +29,28 @@ Upstream replaced the DSC document with `windows-dev-config/bootstrap.ps1`, `dev
 refuses to start unless every `.ps1` has a valid Microsoft signature and the folder it runs from
 is owned by Administrators/SYSTEM and writable by no one else, so a modified copy has to be the
 unsigned one under `src/` run with `-AllowUnsigned`, which is exactly how upstream's README says
-to customize it. With `-AllowUnsigned` both checks are skipped, so the staged copy under
-`%LOCALAPPDATA%` still runs. Since #125 (`0dd0cbc`, merged here 2026-10-02) the flow is a workload
-engine: `dev-config.ps1 -Workload <name>` reads its phase list from `workloads\<name>.ps1` (default
-`devconfig`), `steps\packages.ps1` is a shared catalog that the workload selects from by name, and
-a phase file that is missing is an error rather than a skip.
+to customize it. With `-AllowUnsigned` both checks are skipped, so `apply-ps-flow.ps1` makes the
+folder check itself (step 1 below). Since #125 (`0dd0cbc`, merged here 2026-10-02) the flow is a
+workload engine: `dev-config.ps1 -Workload <name>` reads its phase list from `workloads\<name>.ps1`
+(default `devconfig`), `steps\packages.ps1` is a shared catalog that the workload selects from by
+name, and a phase file that is missing is an error rather than a skip.
 
 `apply-ps-flow.ps1` does that without touching the checkout:
 
-1. Copies `src\windows-dev-config\dev-config.ps1`, `steps\` and `workloads\` to
-   `%LOCALAPPDATA%\CalmOS-nordp`, a location that survives the reboot the flow may need.
+1. Unless it already runs elevated, asks for UAC first; staging and the run happen in that elevated
+   process. From Windows PowerShell it hands over to PowerShell 7, which asks; an elevated Windows
+   PowerShell is refused, because it would start the first `pwsh.exe` on PATH as administrator. It
+   copies `src\windows-dev-config\dev-config.ps1`, `steps\` and `workloads\` into a new folder,
+   `%ProgramData%\CalmOS-nordp-<id>`, which survives the reboot the flow may need. Upstream's
+   `New-DevConfigProtectedDirectory` creates it owned by Administrators, with inheritance off, full
+   control for SYSTEM and Administrators and read and execute for Users, after checking that no
+   non-administrator can delete, re-permission or take over its parent folders. A folder that
+   already exists, is not empty or is a junction or symbolic link is refused, and upstream's
+   `Assert-DevConfigProtectedTree` checks the whole staged tree again after the last edit, right
+   before anything runs from it. Until 2026-12-03 the copy went to `%LOCALAPPDATA%\CalmOS-nordp`,
+   where any process running as the same user could change what the elevated flow, and its resume
+   after a reboot, would run. Copies left there are no longer used and can be deleted; check that
+   no `WindowsDevConfigResume` task still points at one.
 2. Deletes the `RemoteDesktop` entry from the staged `steps\registry-system.ps1`. It fails if it
    finds anything other than exactly one such entry, or if `fDenyTSConnections` is still referenced
    anywhere under `steps\` or `workloads\`.
@@ -49,11 +61,13 @@ a phase file that is missing is an error rather than a skip.
    removal has to match exactly one entry, otherwise the script stops. Entries are removed as whole
    `@{ ... }` blocks found by counting braces, which handles the one-line layout, the multi-line
    layout from #108 and the nested workload blocks from #125.
-4. Runs `pwsh -NoProfile -File <staged>\dev-config.ps1 -AllowUnsigned`, which is upstream's
-   default workload (`devconfig`) and action (`Full`). `Partial` (what `setup-standard.ps1` runs
-   since #108) would also leave out Sudo, Developer Mode, the Edge policies and most taskbar tweaks,
-   so the fork keeps `Full` minus RemoteDesktop. The flow requests UAC by itself. `-NoLaunch`
-   stages and prints the command instead of running it.
+4. Runs `pwsh -NoProfile -File <staged>\dev-config.ps1 -AllowUnsigned` elevated, with the
+   `pwsh.exe` of the PowerShell 7 that staged it. That is upstream's default workload (`devconfig`)
+   and action (`Full`). `Partial` (what `setup-standard.ps1` runs since #108) would also leave out
+   Sudo, Developer Mode, the Edge policies and most taskbar tweaks, so the fork keeps `Full` minus
+   RemoteDesktop. `-NoLaunch` stages and prints the command instead of running it; a window opened
+   for UAC waits for Enter before it closes. Every run stages a new folder with its own
+   `devconfig-log.txt`; delete old ones from an elevated shell once no resume is pending.
 
 The `Lxss` guard the script carried until 2026-09-26 is gone: since #108 (`06200f0`) upstream
 creates the key through `Set-DevConfigRegistryValue`, which checks `Test-Path` first (see "Audit

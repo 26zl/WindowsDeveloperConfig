@@ -2,16 +2,20 @@
 .SYNOPSIS
   Stages upstream's PowerShell dev-config flow without the RemoteDesktop step and runs it.
 .DESCRIPTION
-  Copies src\windows-dev-config\dev-config.ps1, steps\ and workloads\ to a folder that survives a
-  reboot, removes the RemoteDesktop tweak from steps\registry-system.ps1, verifies that nothing in
+  Elevates itself through UAC, then copies src\windows-dev-config\dev-config.ps1, steps\ and
+  workloads\ to a new folder that survives a reboot and that only Administrators and SYSTEM can
+  change, removes the RemoteDesktop tweak from steps\registry-system.ps1, verifies that nothing in
   the staged copy still references fDenyTSConnections, optionally trims the staged copy
   (-SkipSteps, -SkipPackages, -SkipTweaks, -KeepNotifications) and launches dev-config.ps1 -AllowUnsigned on
-  PowerShell 7 with upstream's default workload (devconfig) and action (Full). The flow elevates
-  itself through UAC and resumes from the staged folder if it has to reboot. Upstream files in the
-  checkout are never modified. Entries are removed as whole @{ ... } blocks (brace-counted), so the
-  one-line layout, the multi-line layout from #108 and the nested workload blocks from #125 all work.
+  PowerShell 7 with upstream's default workload (devconfig) and action (Full). -AllowUnsigned also
+  skips upstream's check that the folder is protected, so that check runs here, over the whole
+  staged tree, right before the launch. The flow resumes from the staged folder if it has to
+  reboot. Upstream files in the checkout are never modified. Entries are removed as whole @{ ... }
+  blocks (brace-counted), so the one-line layout, the multi-line layout from #108 and the nested
+  workload blocks from #125 all work.
 .PARAMETER InstallRoot
-  Where the staged copy lives. Defaults to %LOCALAPPDATA%\CalmOS-nordp.
+  Where the staged copy lives: a folder that does not exist yet, in a parent folder that only
+  administrators can change. Defaults to a new %ProgramData%\CalmOS-nordp-<id> for every run.
 .PARAMETER SkipSteps
   Phases to leave out. Since #125 the phase list lives in workloads\devconfig.ps1 and a missing phase
   file is an error, so the phase's entry is removed from the staged workload instead of deleting the
@@ -34,18 +38,28 @@
 #>
 [CmdletBinding()]
 param(
-    [string] $InstallRoot = (Join-Path $env:LOCALAPPDATA 'CalmOS-nordp'),
+    [string] $InstallRoot = (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) "CalmOS-nordp-$([guid]::NewGuid().ToString('N'))"),
     [ValidateSet('prerequisites', 'packages', 'registry-system', 'registry-explorer', 'registry-taskbar-search',
         'edge', 'fonts', 'terminal', 'powershell-profile', 'copilot', 'wsl')]
     [string[]] $SkipSteps = @(),
     [string[]] $SkipPackages = @(),
     [string[]] $SkipTweaks = @(),
     [switch] $KeepNotifications,
-    [switch] $NoLaunch
+    [switch] $NoLaunch,
+    # Set on the elevated relaunch, whose window closes as soon as the script ends.
+    [Parameter(DontShow)] [switch] $Relaunched
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+trap {
+    if ($Relaunched) {
+        Write-Host $_.Exception.Message -ForegroundColor Red
+        [void](Read-Host 'Press Enter to close this window')
+    }
+    break
+}
 
 # Finds the single line matching $Pattern in $Lines. Anything other than exactly one match means
 # upstream changed the file, so the run stops instead of guessing.
@@ -121,6 +135,14 @@ function Remove-StagedLine {
     Write-StagedLines -Path $Path -Lines ([string[]]$kept)
 }
 
+# Single-quoted literals carry paths and names through a relaunch command line unchanged.
+function ConvertTo-QuotedArgument {
+    param(
+        [Parameter(Mandatory)] [AllowEmptyString()] [string[]] $Value
+    )
+    return (@($Value | ForEach-Object { "'" + [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($_) + "'" }) -join ',')
+}
+
 $repo   = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $repo 'src\windows-dev-config'
 foreach ($name in 'dev-config.ps1', 'steps', 'workloads\devconfig.ps1') {
@@ -129,20 +151,76 @@ foreach ($name in 'dev-config.ps1', 'steps', 'workloads\devconfig.ps1') {
     }
 }
 
-$pwsh = Get-Command 'pwsh.exe' -ErrorAction SilentlyContinue
-if (-not $pwsh) {
-    throw 'pwsh.exe is required. Install PowerShell 7 first.'
+$InstallRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallRoot)
+$relaunch = "& $(ConvertTo-QuotedArgument $PSCommandPath) -InstallRoot $(ConvertTo-QuotedArgument $InstallRoot)"
+if ($SkipSteps.Count -gt 0) { $relaunch += " -SkipSteps $(ConvertTo-QuotedArgument $SkipSteps)" }
+if ($SkipPackages.Count -gt 0) { $relaunch += " -SkipPackages $(ConvertTo-QuotedArgument $SkipPackages)" }
+if ($SkipTweaks.Count -gt 0) { $relaunch += " -SkipTweaks $(ConvertTo-QuotedArgument $SkipTweaks)" }
+if ($KeepNotifications) { $relaunch += ' -KeepNotifications' }
+if ($NoLaunch) { $relaunch += ' -NoLaunch' }
+
+$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+$isAdmin   = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+
+if ($PSVersionTable.PSEdition -ne 'Core') {
+    # The first pwsh.exe on PATH can be one a non-admin replaced (the Store alias lives under %LOCALAPPDATA%),
+    # so it only ever runs unelevated, and PowerShell 7 then elevates with its own executable.
+    if ($isAdmin) {
+        throw 'Run this from PowerShell 7 (pwsh). From an elevated Windows PowerShell it would start the first pwsh.exe on PATH as administrator.'
+    }
+    $pwsh = Get-Command 'pwsh.exe' -ErrorAction SilentlyContinue
+    if (-not $pwsh) {
+        throw 'pwsh.exe is required. Install PowerShell 7 first.'
+    }
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("$relaunch; exit [int]`$LASTEXITCODE"))
+    $proc = Start-Process -FilePath $pwsh.Source -ArgumentList '-NoProfile', '-EncodedCommand', $encoded -NoNewWindow -Wait -PassThru
+    exit $proc.ExitCode
 }
 
-# steps\ and workloads\ are recreated every time; devconfig-log.txt and devconfig-tally.json in the root survive so a resumed run keeps them.
+$pwshExe = Join-Path $PSHOME 'pwsh.exe'
+$target  = Join-Path $InstallRoot 'dev-config.ps1'
+$log     = Join-Path $InstallRoot 'devconfig-log.txt'
+$command = "& $(ConvertTo-QuotedArgument $pwshExe) -NoProfile -File $(ConvertTo-QuotedArgument $target) -AllowUnsigned"
+
+if (-not $isAdmin) {
+    # Staging happens elevated: the staged copy goes into a folder only Administrators can change, so nothing unelevated can alter it before it runs.
+    $encoded   = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("$relaunch -Relaunched; exit [int]`$LASTEXITCODE"))
+    $arguments = @('-NoProfile')
+    # A process-scope execution policy does not carry over to an elevated process by itself.
+    $processPolicy = Get-ExecutionPolicy -Scope Process
+    if ($processPolicy -ne 'Undefined') {
+        $arguments += '-ExecutionPolicy', $processPolicy
+    }
+    $arguments += '-EncodedCommand', $encoded
+    Write-Host 'Staging needs Administrator rights (a UAC prompt follows)...'
+    try {
+        $proc = Start-Process -FilePath $pwshExe -ArgumentList $arguments -Verb RunAs -Wait -PassThru
+    } catch {
+        Write-Host "Nothing was staged or changed: $($_.Exception.Message)"
+        exit 1
+    }
+    if ($proc.ExitCode -ne 0) {
+        $logHint = if (Test-Path -LiteralPath $log) { " Log: $log" } else { '' }
+        Write-Host "The elevated run exited with code $($proc.ExitCode).$logHint"
+    } elseif ($NoLaunch) {
+        Write-Host "Run it when ready:`n  $command"
+    }
+    exit $proc.ExitCode
+}
+
+# -AllowUnsigned skips upstream's folder check, so the staged copy gets that protection here.
+. ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $source 'steps\_security.ps1'))))
+if (Test-Path -LiteralPath $InstallRoot) {
+    throw "$InstallRoot already exists. Staging needs a new folder: leave out -InstallRoot or pass one that does not exist yet."
+}
+# Owned by Administrators, inheritance off, full control for SYSTEM and Administrators, read and execute for Users.
+$null = New-DevConfigProtectedDirectory -Path $InstallRoot
+if (@(Get-ChildItem -LiteralPath $InstallRoot -Force).Count -gt 0) {
+    throw "$InstallRoot was not empty right after it was created. Staging stopped."
+}
+
 $stagedSteps     = Join-Path $InstallRoot 'steps'
 $stagedWorkloads = Join-Path $InstallRoot 'workloads'
-New-Item -ItemType Directory -Path $InstallRoot -Force | Out-Null
-foreach ($dir in $stagedSteps, $stagedWorkloads) {
-    if (Test-Path -LiteralPath $dir) {
-        Remove-Item -LiteralPath $dir -Recurse -Force
-    }
-}
 Copy-Item -LiteralPath (Join-Path $source 'dev-config.ps1') -Destination $InstallRoot -Force
 Copy-Item -LiteralPath (Join-Path $source 'steps') -Destination $stagedSteps -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $source 'workloads') -Destination $stagedWorkloads -Recurse -Force
@@ -204,8 +282,9 @@ foreach ($step in $SkipSteps) {
 # Files that came from a ZIP download carry the mark of the web, which the flow refuses to load.
 Get-ChildItem -LiteralPath $InstallRoot -Recurse -Filter '*.ps1' -File | Unblock-File
 
-$target  = Join-Path $InstallRoot 'dev-config.ps1'
-$command = "& '$($pwsh.Source)' -NoProfile -File '$target' -AllowUnsigned"
+# Checked after the last edit, right before anything runs from the folder.
+Assert-DevConfigProtectedTree -Directory $InstallRoot
+
 Write-Host "Staged the RDP-free copy in $InstallRoot."
 foreach ($change in $changes) {
     Write-Host "  - $change"
@@ -214,12 +293,15 @@ foreach ($change in $changes) {
 if ($NoLaunch) {
     Write-Host 'Run it when ready:'
     Write-Host "  $command"
+    if ($Relaunched) {
+        [void](Read-Host 'Press Enter to close this window')
+    }
     return
 }
 
-Write-Host 'Starting dev-config.ps1 -AllowUnsigned (a UAC prompt follows)...'
-$proc = Start-Process -FilePath $pwsh.Source -ArgumentList @('-NoProfile', '-File', "`"$target`"", '-AllowUnsigned') -NoNewWindow -Wait -PassThru
+Write-Host 'Starting dev-config.ps1 -AllowUnsigned...'
+$proc = Start-Process -FilePath $pwshExe -ArgumentList @('-NoProfile', '-File', "`"$target`"", '-AllowUnsigned') -NoNewWindow -Wait -PassThru
 if ($proc.ExitCode -ne 0) {
-    Write-Host "dev-config.ps1 exited with code $($proc.ExitCode). Log: $(Join-Path $InstallRoot 'devconfig-log.txt')"
+    Write-Host "dev-config.ps1 exited with code $($proc.ExitCode). Log: $log"
 }
 exit $proc.ExitCode
