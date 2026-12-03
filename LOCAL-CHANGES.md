@@ -85,8 +85,10 @@ fixes" below).
 
 Not run on this machine yet. Compared with the DSC run of 2026-09-07, this flow also:
 
-- updates winget to the latest GitHub release through `Repair-WinGetPackageManager` and installs
-  the `Microsoft.WinGet.Client` module for the current user;
+- updates WinGet to the release pinned in `steps\_winget.ps1` (1.29.380 at `e4921dd`), downloaded
+  from GitHub and checked against its SHA-256 values, and installs the `Microsoft.WinGet.Client`
+  module for the current user; before #129 (merged here 2026-10-02) it took the latest release
+  through `Repair-WinGetPackageManager`;
 - counts a package as done only when it is installed **and** current, so it upgrades every
   package the `devconfig` workload lists;
 - installs the Cascadia NF fonts machine-wide under `%SystemRoot%\Fonts` and removes the per-user
@@ -263,7 +265,9 @@ Still true after these fixes, and worth knowing before running anything else in 
 - The signed copy under `windows-dev-config\` and `src\windows-dev-config\steps\registry-system.ps1`
   both still contain `fDenyTSConnections = 0`. Only `apply-ps-flow.ps1` and the nordp snapshot are
   RDP-free. `bootstrap.ps1` and the README one-liners hard-code `microsoft/WindowsDeveloperConfig`,
-  so they always download upstream `main`, never this fork. Since #115 the README one-liners are
+  so they always download upstream, never this fork: `bootstrap.ps1` defaults to `-Ref main`, and
+  since #167 the signed `setup-*.ps1` launchers pass a pinned payload commit (`fe21c03` at
+  `e4921dd`). Since #115 the README one-liners are
   `irm https://aka.ms/devconfig/{standard,full}/setup.ps1 | iex`, which resolve to the signed
   `windows-dev-config/setup-standard.ps1` and `setup-full.ps1`; `standard` runs `-Action Partial`,
   which leaves RemoteDesktop, Sudo and Developer Mode alone, `full` runs `-Action Full` with RDP.
