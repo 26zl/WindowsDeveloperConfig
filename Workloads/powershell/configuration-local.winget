@@ -44,6 +44,8 @@ resources:
       - PowerShell
     metadata:
       description: Install the Microsoft.VSCode.Dsc prerelease resource module
+      winget:
+        securityContext: elevated
     properties:
       getScript: |
         $module = Get-InstalledPSResource -Name Microsoft.VSCode.Dsc -ErrorAction SilentlyContinue |

@@ -60,7 +60,7 @@ The extension keeps an optional config at
 {
   // "local" reads from disk, "github" fetches via raw.githubusercontent.com.
   "source": "github",
-  "localPath": "",
+  "localPath": "C:\\WindowsDeveloperConfig",
   "githubRepo": "microsoft/WindowsDeveloperConfig",
   "githubBranch": "main",
   "manifestFile": "src/manifest.yml",

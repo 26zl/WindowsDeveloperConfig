@@ -141,7 +141,10 @@ resources:
             $raw = Get-Content -LiteralPath $Path -Raw
             if ([string]::IsNullOrWhiteSpace($raw)) { return [ordered]@{} }
 
-            return $raw | ConvertFrom-Json -AsHashtable
+            # A file holding only comments parses to $null.
+            $parsed = $raw | ConvertFrom-Json -AsHashtable
+            if ($null -eq $parsed) { return [ordered]@{} }
+            return $parsed
         }
 
         $userDirectory = Get-VSCodeUserDirectory
@@ -215,7 +218,10 @@ resources:
             $raw = Get-Content -LiteralPath $Path -Raw
             if ([string]::IsNullOrWhiteSpace($raw)) { return [ordered]@{} }
 
-            return $raw | ConvertFrom-Json -AsHashtable
+            # A file holding only comments parses to $null.
+            $parsed = $raw | ConvertFrom-Json -AsHashtable
+            if ($null -eq $parsed) { return [ordered]@{} }
+            return $parsed
         }
 
         $userDirectory = Get-VSCodeUserDirectory
@@ -290,7 +296,10 @@ resources:
             $raw = Get-Content -LiteralPath $Path -Raw
             if ([string]::IsNullOrWhiteSpace($raw)) { return [ordered]@{} }
 
-            return $raw | ConvertFrom-Json -AsHashtable
+            # A file holding only comments parses to $null.
+            $parsed = $raw | ConvertFrom-Json -AsHashtable
+            if ($null -eq $parsed) { return [ordered]@{} }
+            return $parsed
         }
 
         $userDirectory = Get-VSCodeUserDirectory

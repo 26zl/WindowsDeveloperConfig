@@ -433,3 +433,6 @@ FodyWeavers.xsd
 # whole run (machine name, user name, paths); *.log above does not match it.
 devconfig-log.txt
 devconfig-tally.json
+
+# capture-state.ps1 writes a Windows Terminal settings copy and registry state here.
+.local-run/backup-*/
