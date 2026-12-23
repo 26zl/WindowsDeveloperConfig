@@ -36,7 +36,22 @@ $targets = @(
   @{k='HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\CabinetState';            v='FullPath'}
   @{k='HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings'; v='TaskbarEndTask'}
   @{k='HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Notifications\Settings\Microsoft.PowerToysWin32'; v='Enabled'}
+  @{k='HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced';               v='Start_AccountNotifications'}
+  @{k='HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Modules\GlobalSettings\DetailsContainer'; v='DetailsContainer'}
+  @{k='HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss';                              v='OOBEComplete'}
 )
+
+# Source text that Set-ItemProperty gets back the exact value and kind that was read.
+function ConvertTo-RevertLiteral($Value, $Kind) {
+  $quote = { param($s) "'" + ([string]$s -replace "'","''") + "'" }
+  switch ($Kind) {
+    { $_ -in 'String','ExpandString' } { return & $quote $Value }
+    'MultiString' { return '@(' + ((@($Value) | ForEach-Object { & $quote $_ }) -join ',') + ')' }
+    'Binary'      { return '([byte[]]@(' + ((@($Value) | ForEach-Object { '0x{0:X2}' -f $_ }) -join ',') + '))' }
+    { $_ -in 'DWord','QWord' } { return [string]$Value }
+    default       { throw "Unsupported registry value kind '$Kind'; the revert script would not restore it." }
+  }
+}
 
 $revert = @("# Revert script generated $stamp",
             "# Restores the registry values as they were BEFORE dev-config was applied.",
@@ -54,7 +69,7 @@ foreach ($t in $targets) {
     $val  = $prop.$($t.v)
     $kind = (Get-Item -LiteralPath $t.k).GetValueKind($t.v)
     $report += "{0,-8} {1}\{2} = {3}" -f 'SET', $t.k, $t.v, $val
-    $q = if ($kind -eq 'String') { "'" + ($val -replace "'","''") + "'" } else { $val }
+    $q = ConvertTo-RevertLiteral $val $kind
     $revert += "Set-ItemProperty -LiteralPath '$($t.k)' -Name '$($t.v)' -Value $q -Type $kind -Force"
   } else {
     $report += "{0,-8} {1}\{2}" -f 'UNSET', $t.k, $t.v
