@@ -113,8 +113,10 @@ locations.
 A copy of upstream `dev-config.winget` as of `b5561d1` with the `RemoteDesktop` resource removed
 (12 lines; see `.local-run/remove-remotedesktop.patch`). Upstream deleted `dev-config.winget` and
 `install.ps1` in `ff7a538`, so this is a frozen snapshot. The original is available with
-`git show b5561d1:windows-dev-config/dev-config.winget`. The patch was cut with plain `diff -u`, so
-it applies to a fresh copy of that file with `git apply -p0 --ignore-whitespace`.
+`git show b5561d1:windows-dev-config/dev-config.winget`. The patch was cut with plain `diff -u`.
+Git takes the file name from its `+++` line, so save that original as
+`dev-config-nordp.winget` and run `git apply -p0 --ignore-whitespace` on it (a copy that keeps the
+name `dev-config.winget` works with `patch dev-config.winget < remove-remotedesktop.patch`).
 
 Applied on 2026-09-07 (50/50 units, exit 0). To apply again, run from an **elevated**
 PowerShell 7:
@@ -123,8 +125,8 @@ PowerShell 7:
 .\.local-run\apply.ps1
 ```
 
-The script resolves its own paths, refuses to run unelevated, and writes a timestamped log next
-to itself. Or invoke winget directly:
+The script resolves its own paths, refuses to run unelevated, shows winget's output, writes a
+timestamped log next to itself and exits with winget's exit code. Or invoke winget directly:
 
 ```powershell
 winget configure --file .\windows-dev-config\dev-config-nordp.winget `
@@ -153,7 +155,8 @@ winget configure --file .\Workloads\sql\configuration-local.winget `
 ```
 
 Both copies install `Microsoft.VSCode.Dsc` with `-Scope AllUsers` instead of
-`-Scope CurrentUser`. Controlled Folder Access is on, and it blocks the Store build of `pwsh.exe`
+`-Scope CurrentUser`, so that unit is marked `securityContext: elevated` (an all-users install needs
+Administrator rights); run them from an elevated PowerShell 7. Controlled Folder Access is on, and it blocks the Store build of `pwsh.exe`
 from writing to `Documents\PowerShell\Modules` (Defender event 1123). The CFA allow-list is left
 as it is.
 
@@ -195,7 +198,7 @@ Both generations of the flow gate their WSL work on the same signals, and both a
 | Signal | DSC snapshot | PowerShell flow | State here |
 | --- | --- | --- | --- |
 | `vmcompute` service registered | `RebootForVmp` skips, no reboot | `WslComponents` already OK | Registered (WSL2 active) |
-| Distro registered | `InstallUbuntu` skips if any distro exists | `WslUbuntu` skips only if an `Ubuntu*` distro exists | Debian, Ubuntu, RHEL-10, docker-desktop |
+| Distro registered | `InstallUbuntu` skips if any distro exists | `WslUbuntu` skips only if an `Ubuntu*` distro exists | Several distros, including Ubuntu |
 
 Re-check both before applying on a *different* machine, where they would fire and the run
 **would** reboot.
@@ -211,9 +214,9 @@ Local tooling and the artifacts of the 2026-09-07 run. Not part of upstream, saf
 
 | File | What it is |
 | --- | --- |
-| `apply.ps1` | Elevated apply wrapper for the DSC snapshot, location-independent |
+| `apply.ps1` | Elevated apply wrapper for the DSC snapshot, location-independent; exits with winget's exit code |
 | `apply-ps-flow.ps1` | Stages and runs upstream's PowerShell flow without the RemoteDesktop step, with optional `-SkipSteps` / `-SkipPackages` / `-SkipTweaks` / `-KeepNotifications` |
-| `capture-state.ps1` | Records the current registry state and regenerates `revert-registry.ps1` for both flows |
+| `capture-state.ps1` | Records the current registry state (value kind included, also Binary and multi-string values) and regenerates `revert-registry.ps1` for both flows; the backup folder it creates, `backup-<time>/`, is ignored by git |
 | `revert-registry.ps1` | Restores the 23 registry values to their pre-run state of 2026-09-07 |
 | `before-state.txt` | What those values were before the run |
 | `terminal-settings.json` | Windows Terminal settings.json as it was before the run |
@@ -223,19 +226,23 @@ Local tooling and the artifacts of the 2026-09-07 run. Not part of upstream, saf
 Re-run `capture-state.ps1` before any future apply to refresh the revert point. It writes a
 fresh timestamped backup directory rather than overwriting the committed one. The committed
 revert point predates the theme values, `fDenyTSConnections` and the PowerShell flow's registry
-locations, which `capture-state.ps1` records now.
+locations (including `Start_AccountNotifications`, the Explorer `DetailsContainer` value and the
+WSL `OOBEComplete` value), which `capture-state.ps1` records now. The revert script only restores
+registry values: installed packages, fonts and `settings.json` are not reverted (the Terminal
+settings copy in the backup folder is for restoring by hand), and a key that a run created stays
+behind after its value is removed.
 
 ## Review fixes on top of upstream (2026-09-17)
 
 These edits touch upstream files. Status as of 2026-10-02: the manifest and wsl-comfort rows were
 merged upstream as #119 and #120 (2026-09-29), so they are now identical to upstream; the
 `configuration.winget` row is open as #118 (with a comment-only-file fix on top of the fork's
-version); the SKILL.md/cmdpal, SUPPORT.md and `wsl-comfort-shell` rows are drafts in
-`pull-request-fremtidig/`; dependabot and `.gitattributes` stay fork-only.
+version); the SKILL.md/cmdpal, SUPPORT.md and `wsl-comfort-shell` rows are local drafts that are
+not submitted yet; dependabot and `.gitattributes` stay fork-only.
 
 | File | Change |
 | --- | --- |
-| `src/Workloads/powershell/configuration.winget` | `Read-VSCodeSettings` no longer strips comments with a regex before `ConvertFrom-Json`. The block-comment pattern matched from `/**"` in one glob key to `"**/` in the next and deleted everything in between: `"**/.venv/**": true, "**/node_modules/**": true` became `"**/.venvnode_modules/**": true`. pwsh 7 parses JSONC comments and trailing commas natively. The unit still rewrites `settings.json` through `ConvertTo-Json`, so `configuration-local.winget` keeps it removed. Open upstream as #118, where a file holding only comments (which parses to `$null`) is also mapped back to an empty table; the fork's copy does not have that extra guard yet. Upstream's open #176 (2026-10-12) deletes `configuration.winget` and ports the workload to `setup.ps1`, which would make #118 moot. |
+| `src/Workloads/powershell/configuration.winget` | `Read-VSCodeSettings` no longer strips comments with a regex before `ConvertFrom-Json`. The block-comment pattern matched from `/**"` in one glob key to `"**/` in the next and deleted everything in between: `"**/.venv/**": true, "**/node_modules/**": true` became `"**/.venvnode_modules/**": true`. pwsh 7 parses JSONC comments and trailing commas natively. The unit still rewrites `settings.json` through `ConvertTo-Json`, so `configuration-local.winget` keeps it removed. Open upstream as #118. A file holding only comments parses to `$null`, so `Read-VSCodeSettings` maps it back to an empty table; without that, the unit stopped on such a `settings.json`. Upstream's open #176 (2026-10-12) deletes `configuration.winget` and ports the workload to `setup.ps1`, which would make #118 moot. |
 | `src/manifest.yml` | The `winforms` build wrote to `tests/winforms/bin` while `run` executed `src\tests\winforms\bin\hello.exe`. Both now use `src/tests/winforms/bin`. Merged upstream as #119. |
 | `.github/skills/dsc-resource-authoring/SKILL.md` | Removed references to a non-existent `AGENTS.md`. Paths updated from the old `scripts/windows/<id>/` layout to `src/Workloads/<id>/` and `src/manifest.yml`. Draft 04. |
 | `SUPPORT.md` | Replaced the untouched Microsoft template placeholders with the actual issue-reporting instructions. Draft 11. |
@@ -248,14 +255,14 @@ version); the SKILL.md/cmdpal, SUPPORT.md and `wsl-comfort-shell` rows are draft
 ## Audit fixes (2026-09-19)
 
 Found while reviewing the whole fork line by line before running it on a second, hardened machine
-(Debian + docker-desktop in WSL, no Ubuntu; Controlled Folder Access on; BitLocker with a startup
-PIN). Upstream files are still untouched; everything below lives in `.local-run/`, `.gitignore`
+(WSL with other distros but no Ubuntu; Controlled Folder Access on; BitLocker with a pre-boot
+prompt). Upstream files are still untouched; everything below lives in `.local-run/`, `.gitignore`
 and the fork's own snapshot.
 
 | File | Change |
 | --- | --- |
 | `.local-run/apply-ps-flow.ps1` | **Guards the `Lxss` key.** Upstream `steps\wsl.ps1` (line 178 in `062a375`) runs `New-Item -Path HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss -Force` without a `Test-Path` check. In the registry provider, `-Force` on an existing key silently deletes its values **and subkeys** (verified on PowerShell 7.6.6 and Windows PowerShell 5.1 with a scratch key), and the subkeys of `Lxss` are the WSL distro registrations. The step runs whenever `wsl --list` shows no `Ubuntu*` distro, so a machine with only Debian or docker-desktop loses those registrations (the VHDX files survive, but the distros have to be re-imported). The staged copy now only creates the key when it is missing. The repo's own helper `steps\_registry.ps1` already has that guard. Candidate for an upstream issue/PR. **Resolved upstream in #108** (`06200f0`, merged here 2026-09-26): `wsl.ps1` now sets `OOBEComplete` through `Set-DevConfigRegistryValue`, which only creates the key when it is missing. The guard was removed from `apply-ps-flow.ps1` at that sync. |
-| `.local-run/apply-ps-flow.ps1` | New `-SkipSteps`, `-SkipPackages` and `-KeepNotifications`. Upstream has no skip switch and no dry run; the only supported way to leave a phase out is a missing phase file, which is what `-SkipSteps` produces in the staged copy. `-KeepNotifications` exists because `DoNotDisturb` (`NOC_GLOBAL_SETTING_TOASTS_ENABLED=0`) also hides Defender, Controlled Folder Access and BitLocker toasts. Skipping `wsl` removes the flow's only forced reboot (`shutdown /r /t 0 /f` after 10 s), which matters on a machine that stops at a BitLocker PIN prompt. The summary line now lists every change made to the staged copy. Since #125 (sync of 2026-10-02) a missing phase file is an error, so `-SkipSteps` removes the phase's entry from the staged `workloads\devconfig.ps1` instead, and `-SkipPackages` maps the winget ID to the catalog name the workload lists. |
+| `.local-run/apply-ps-flow.ps1` | New `-SkipSteps`, `-SkipPackages` and `-KeepNotifications`. Upstream has no skip switch and no dry run; the only supported way to leave a phase out is a missing phase file, which is what `-SkipSteps` produces in the staged copy. `-KeepNotifications` exists because `DoNotDisturb` (`NOC_GLOBAL_SETTING_TOASTS_ENABLED=0`) also hides Defender, Controlled Folder Access and BitLocker toasts. Skipping `wsl` removes the flow's only forced reboot (`shutdown /r /t 0 /f` after 10 s), which matters on a machine that stops at a pre-boot prompt. The summary line now lists every change made to the staged copy. Since #125 (sync of 2026-10-02) a missing phase file is an error, so `-SkipSteps` removes the phase's entry from the staged `workloads\devconfig.ps1` instead, and `-SkipPackages` maps the winget ID to the catalog name the workload lists. |
 | `.local-run/apply-ps-flow.ps1` | New `-SkipTweaks`. Found on the first real run on the second machine (Windows 11 25H2, build 26200): `WidgetServiceOff` fails with "Attempted to perform an unauthorized operation" although Administrators have FullControl on `HKLM\SOFTWARE\Policies\Microsoft\Dsh`. `UCPD.sys` (User Choice Protection Driver) is running and denies PowerShell the write. The registry tweaks are not best-effort upstream, so that one failure stopped the run before the Edge, fonts and Terminal phases. With `-SkipTweaks WidgetServiceOff` the run completes (exit 0). **Resolved upstream in #108**, after #109 reported the same failure: `WidgetServiceOff` is `BestEffort = $true`, so the run continues and the step is counted as flagged. `-SkipTweaks` stays for tweaks one does not want; since the sync to `06200f0` it removes whole `@{ ... }` blocks, because #108 turned every tweak and package entry from one line into a block. |
 | `.gitignore` | `devconfig-log.txt` is now ignored. The old comment claimed `*.log` covered it; it does not, so a transcript with machine name, user name and paths could be committed to this public fork. |
 | `windows-dev-config/dev-config-nordp.winget` | The `RebootForVmp` resume command pointed at `dev-config.winget`, which does not exist in this fork, so a post-reboot resume would fail. It now points at `dev-config-nordp.winget`. This is one functional line on top of `remove-remotedesktop.patch`; the snapshot otherwise still equals upstream `b5561d1` minus the RemoteDesktop resource. The two comment lines that mention `dev-config.winget` are upstream text and unchanged. |
